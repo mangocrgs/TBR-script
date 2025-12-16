@@ -1,0 +1,96 @@
+import mne
+import numpy as np
+import matplotlib.pyplot as plt
+
+# ---------- TBR ADHD CLINIQUE STYLE MONASTRA / ARNS ----------
+
+edf_path = "SIR_FAT_ouverts.edf"   # adapte si besoin
+
+# 1) Lecture de l'EDF
+raw = mne.io.read_raw_edf(edf_path, preload=True)
+
+# 2) Sélection du canal Cz avec référence "LE" supposée = linked ears (A1+A2)
+raw_cz = raw.copy().pick_channels(["Cz-LE"])
+sfreq = raw_cz.info["sfreq"]
+print(f"Fréquence d'échantillonnage : {sfreq} Hz")
+
+# 3) Époques fixes de 2 s, aucun rejet (données déjà propres)
+epochs = mne.make_fixed_length_epochs(
+    raw_cz,
+    duration=2.0,
+    overlap=0.0,
+    preload=True
+)
+print(f"Nombre d'époques : {len(epochs)}")
+
+# 4) Récupération des données Cz (n_epochs, n_times)
+data = epochs.get_data()[:, 0, :]  # on enlève la dimension "canal"
+n_epochs, n_times = data.shape
+print(f"Forme des données époquées : {data.shape} (n_epochs, n_times)")
+
+# 5) FFT par époque avec fenêtre de Hann (style QEEG clinique)
+#    - fenêtre Hann
+#    - FFT réelle (rfft)
+#    - densité de puissance absolue (échelle cohérente pour TBR)
+
+window = np.hanning(n_times)
+# Normalisation énergie de la fenêtre (optionnelle pour le TBR, mais correcte physiquement)
+win_norm = (window ** 2).sum()
+
+# Fréquences associées aux bins FFT
+freqs = np.fft.rfftfreq(n_times, d=1.0 / sfreq)  # [0, sfreq/2]
+
+# FFT + PSD par époque : (n_epochs, n_freqs)
+fft_vals = np.fft.rfft(data * window, axis=1)
+psd = (np.abs(fft_vals) ** 2) / (win_norm * sfreq)
+
+# 6) Définition des bandes TBR selon Monastra / Arns
+#    Theta : 4–8 Hz
+#    Beta  : 13–21 Hz
+theta_band = (freqs >= 4.0) & (freqs <= 8.0)
+beta_band  = (freqs >= 13.0) & (freqs <= 21.0)
+
+theta_power = psd[:, theta_band].mean(axis=1)   # puissance moyenne dans 4–8 Hz
+beta_power  = psd[:, beta_band].mean(axis=1)    # puissance moyenne dans 13–21 Hz
+
+# 7) TBR par époque et statistiques globales
+tbr = theta_power / beta_power
+
+mean_tbr   = float(tbr.mean())
+median_tbr = float(np.median(tbr))
+std_tbr    = float(tbr.std())
+
+print("\n--- Theta/Beta Ratio (Cz, linked ears; 4–8 / 13–21 Hz) ---")
+print(f"Mean   TBR : {mean_tbr:.3f}")
+print(f"Median TBR : {median_tbr:.3f}")
+print(f"Std    TBR : {std_tbr:.3f}")
+
+# 8) Histogramme du TBR
+plt.figure(figsize=(6, 4))
+plt.hist(tbr, bins=20)
+plt.title("Histogram of Theta/Beta Ratio (Cz, linked ears)")
+plt.xlabel("Theta/Beta (4–8 Hz / 13–21 Hz)")
+plt.ylabel("Count")
+plt.tight_layout()
+plt.show()
+
+# 9) TBR en fonction des époques
+plt.figure(figsize=(6, 4))
+plt.plot(tbr, marker="o", linestyle="-", linewidth=1)
+plt.title("Theta/Beta Ratio Across Epochs (Cz, linked ears)")
+plt.xlabel("Epoch index")
+plt.ylabel("Theta/Beta")
+plt.tight_layout()
+plt.show()
+
+# 10) PSD moyenne à Cz-LE
+mean_psd = psd.mean(axis=0)
+
+plt.figure(figsize=(6, 4))
+plt.plot(freqs, mean_psd)
+plt.title("Mean PSD at Cz (linked ears, clinical TBR pipeline)")
+plt.xlabel("Frequency (Hz)")
+plt.ylabel("Power spectral density (a.u.)")
+plt.xlim(1, 30)
+plt.tight_layout()
+plt.show()
